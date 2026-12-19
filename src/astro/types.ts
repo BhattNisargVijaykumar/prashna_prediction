@@ -1,5 +1,9 @@
 export type PredictionCategory = 'Stock Market' | 'Marriage';
 
+export type QuestionSlot = 1 | 2 | 3 | 4;
+
+export type AnchorType = 'Lagna' | 'Chandra' | 'Surya' | 'Guru';
+
 export type PlanetId =
   | 'Sun'
   | 'Moon'
@@ -92,8 +96,63 @@ export interface KundaliChart {
   houses: HouseInfo[];
 }
 
+export type DirectionalBias = 'CALL' | 'PUT' | 'NO-TRADE';
+export type StockQuestionIntent = 'CALL' | 'PUT' | 'BUY' | 'SELL' | 'GENERAL';
+export type ConfidenceStrength = 'Weak' | 'Moderate' | 'Strong';
+export type RoleStatusTag = 'Favorable' | 'Cautious' | 'Retrograde' | 'Afflicted';
+
+export interface HouseLordBreakdownRow {
+  role: string;
+  houseLabel: string;
+  signAndLord: string;
+  currentPlacement: string;
+  statusTag: RoleStatusTag;
+  meaning: string;
+}
+
+export interface StockMarketPrashnaAnalysis {
+  bias: DirectionalBias;
+  biasLabel: string;
+  questionIntent: StockQuestionIntent;
+  directAnswer: string;
+  score: number; // -100 to +100
+  strength: ConfidenceStrength;
+  layerScores: {
+    placement: number;
+    sambandha: number;
+    tajikaTiming: number;
+    moonCondition: number;
+    anchorAlignment: number;
+  };
+  tajikaSignal: 'Applying (Ithasala)' | 'Separating (Easrapha)' | 'Neutral';
+  tajikaNote: string;
+  moonNote: string;
+  sambandhaNotes: string[];
+  breakdownRows: HouseLordBreakdownRow[];
+  disclaimer: string;
+}
+
+export interface NextGoodStockTimeInfo {
+  found: boolean;
+  date: string; // YYYY-MM-DD in location timezone
+  displayDate: string; // DD/MM/YYYY
+  time24: string; // HH:mm
+  time12: string; // h:mm AM/PM
+  utcIso: string;
+  minutesUntil: number;
+  lagnaName: string;
+  biasLabel: string;
+  score: number;
+  directAnswer: string;
+}
+
 export interface PrashnaPredictionResult {
   category: PredictionCategory;
+  questionNumber: QuestionSlot;
+  anchorType: AnchorType;
+  anchorRashi: RashiInfo;
+  anchorLord: PlanetId;
+  anchorLordRashi: RashiInfo;
   targetHouseNumber: 5 | 7;
   targetHouseLabel: string;
   targetHouseRashi: RashiInfo;
@@ -105,6 +164,8 @@ export interface PrashnaPredictionResult {
   verdictTitle: string;
   verdictSummary: string;
   ruleExplanation: string;
+  stockMarketAnalysis?: StockMarketPrashnaAnalysis;
+  nextGoodStockTime?: NextGoodStockTimeInfo;
   kundali: KundaliChart;
 }
 

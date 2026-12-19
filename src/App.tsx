@@ -1,26 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Briefcase,
+  Bell,
+  BellRing,
   Calendar,
   CheckCircle2,
   Clock,
-  Heart,
   RotateCcw,
   Send,
   Sparkles,
   Stars,
+  X,
   XCircle,
 } from 'lucide-react';
-import { CATEGORY_CONFIG } from './astro/constants';
+import { CATEGORY_CONFIG, RASHIS } from './astro/constants';
 import { calculateKundali, evaluatePrashnaPrediction } from './astro/kundali';
 import {
-  canPredictForLagna,
+  getNextQuestionSlot,
   getRemainingPredictions,
   MAX_PREDICTIONS_PER_LAGNA,
   recordLagnaPrediction,
   type LagnaStreak,
 } from './astro/lagnaLimit';
+import { formatUtcInTimeZone } from './astro/timezone';
 import type {
   ChatMessage,
   LocationInfo,
@@ -31,8 +33,14 @@ import type {
 import { KundaliCharts } from './components/KundaliCharts';
 import { LocationInput } from './components/LocationInput';
 import { PlanetaryTable } from './components/PlanetaryTable';
+import { StockMarketBreakdown } from './components/StockMarketBreakdown';
 import { BUILTIN_LOCATIONS } from './data/locations';
 import { resolveLocationText } from './services/geocoding';
+import {
+  clearPrashnaDbStreak,
+  loadPrashnaDb,
+  savePrashnaDb,
+} from './services/prashnaDb';
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -85,6 +93,24 @@ interface ValidationErrors {
   limit?: string;
 }
 
+interface AppNotification {
+  id: string;
+  kind: 'good-time-found' | 'good-time-arrived' | 'credit-restored' | 'info';
+  title: string;
+  body: string;
+  createdAt: string;
+  read: boolean;
+}
+
+interface ArmedGoodTime {
+  locationName: string;
+  targetUtcMs: number;
+  timeLabel: string;
+  lagnaName: string;
+  directAnswer: string;
+  score: number;
+}
+
 export function App() {
   const [location, setLocation] = useState<LocationInfo | null>(null);
   const [locationText, setLocationText] = useState('');
@@ -98,9 +124,104 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
   const [chartStyle, setChartStyle] = useState<'north' | 'south'>('north');
-  const [lagnaStreak, setLagnaStreak] = useState<LagnaStreak | null>(null);
+  const [lagnaStreak, setLagnaStreak] = useState<LagnaStreak | null>(
+    () => loadPrashnaDb().streak
+  );
+  const [isTimeLive, setIsTimeLive] = useState<boolean>(true);
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  );
+  const [restoredNotice, setRestoredNotice] = useState<{
+    title: string;
+    body: string;
+  } | null>(null);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [isNotifCenterOpen, setIsNotifCenterOpen] = useState<boolean>(false);
+  const [armedGoodTime, setArmedGoodTime] = useState<ArmedGoodTime | null>(null);
 
+  const notifCenterRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const pushNotification = (
+    kind: AppNotification['kind'],
+    title: string,
+    body: string,
+    sendDesktop = true
+  ) => {
+    const item: AppNotification = {
+      id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      kind,
+      title,
+      body,
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      read: false,
+    };
+    setNotifications((prev) => [item, ...prev].slice(0, 30));
+    setRestoredNotice({ title, body });
+
+    if (
+      sendDesktop &&
+      alertsEnabled &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        new Notification(`Prashna Kundali AI — ${title}`, { body });
+      } catch {
+        // Ignore browser notification errors in restricted contexts
+      }
+    }
+  };
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (notifCenterRef.current && !notifCenterRef.current.contains(e.target as Node)) {
+        setIsNotifCenterOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  // Watch armed good-time window while tab is open and notify immediately when it arrives
+  useEffect(() => {
+    if (!armedGoodTime) return;
+    const checkArrival = () => {
+      if (Date.now() >= armedGoodTime.targetUtcMs) {
+        pushNotification(
+          'good-time-arrived',
+          `Good Time Started (${armedGoodTime.locationName})!`,
+          `${armedGoodTime.directAnswer} — ${armedGoodTime.lagnaName} Lagna window is now active at ${armedGoodTime.locationName} (Score ${armedGoodTime.score >= 0 ? '+' : ''}${armedGoodTime.score}).`
+        );
+        setArmedGoodTime(null);
+      }
+    };
+    checkArrival();
+    const timerId = window.setInterval(checkArrival, 2000);
+    return () => window.clearInterval(timerId);
+  }, [armedGoodTime, alertsEnabled]);
+
+  const getLiveDateTime = (loc: LocationInfo | null) => {
+    const tz =
+      loc?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    return formatUtcInTimeZone(new Date(), tz);
+  };
+
+  const syncLiveDateTime = (loc: LocationInfo | null) => {
+    const live = getLiveDateTime(loc);
+    setDate((prev) => (prev === live.date ? prev : live.date));
+    setTime((prev) => (prev === live.time24 ? prev : live.time24));
+  };
+
+  // Auto-update date & time in real time until the user clicks "Answer This" (or edits manually)
+  useEffect(() => {
+    if (!isTimeLive) return;
+    syncLiveDateTime(location);
+    const intervalId = window.setInterval(() => {
+      syncLiveDateTime(location);
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [isTimeLive, location]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -152,23 +273,76 @@ export function App() {
     }
   }, [isLimitExhausted]);
 
-  const handleLoadNarodaExample = () => {
-    const naroda = BUILTIN_LOCATIONS[0]; // Naroda, Ahmedabad
-    setLocation(naroda);
-    setLocationText(naroda.name);
-    setDate('2026-12-15');
-    setTime('20:13');
-    setCategory('Stock Market');
-    setQueryInput('Is this Prashna time favourable for entering a Stock Market trade?');
-    setErrors({});
+  // Notify user (in-app toast + optional browser Notification) when Lagna changes and restores 4/4 credits
+  useEffect(() => {
+    if (!liveInputChart || !lagnaStreak || lagnaStreak.usedCount <= 0) return;
+    if (liveInputChart.lagnaRashiIndex === lagnaStreak.lagnaIndex) return;
+
+    const prevLagna = RASHIS[lagnaStreak.lagnaIndex]?.iast ?? 'Previous';
+    const nextLagna = liveInputChart.lagnaRashi.iast;
+    const title = 'Credits Restored (4/4)!';
+    const body = `Lagna changed from ${prevLagna} to ${nextLagna}. Your ${MAX_PREDICTIONS_PER_LAGNA}/${MAX_PREDICTIONS_PER_LAGNA} prediction credits are now restored.`;
+
+    setLagnaStreak(null);
+    clearPrashnaDbStreak();
+    pushNotification('credit-restored', title, body);
+  }, [liveInputChart, lagnaStreak, alertsEnabled]);
+
+  useEffect(() => {
+    if (!restoredNotice) return;
+    const timer = window.setTimeout(() => setRestoredNotice(null), 9000);
+    return () => window.clearTimeout(timer);
+  }, [restoredNotice]);
+
+  const handleToggleAlerts = async () => {
+    if (typeof Notification === 'undefined') {
+      setRestoredNotice({
+        title: 'In-App Alerts Active',
+        body: 'Desktop notifications are not supported in this browser, but in-app credit restore alerts will appear automatically.',
+      });
+      return;
+    }
+
+    if (Notification.permission === 'granted') {
+      const next = !alertsEnabled;
+      setAlertsEnabled(next);
+      setRestoredNotice({
+        title: next ? 'Reset Alerts Enabled' : 'Desktop Alerts Paused',
+        body: next
+          ? 'You will receive a browser notification as soon as the Lagna changes and restores 4/4 credits.'
+          : 'Desktop notifications paused. In-app alerts remain active.',
+      });
+      return;
+    }
+
+    if (Notification.permission === 'denied') {
+      setRestoredNotice({
+        title: 'Browser Notifications Blocked',
+        body: 'Please allow notifications in your browser site settings. In-app credit restore alerts remain active.',
+      });
+      return;
+    }
+
+    const permission = await Notification.requestPermission();
+    const granted = permission === 'granted';
+    setAlertsEnabled(granted);
+    setRestoredNotice({
+      title: granted ? 'Reset Alerts Enabled' : 'In-App Alerts Active',
+      body: granted
+        ? 'You will be notified automatically when the Lagna changes and restores 4/4 credits.'
+        : 'Permission not granted for desktop alerts, but in-app credit restore alerts remain active.',
+    });
   };
 
   const handleResetChat = () => {
     setMessages([]);
     setActiveMessageId(null);
     setLagnaStreak(null);
+    clearPrashnaDbStreak();
     setQueryInput('');
     setErrors({});
+    setIsTimeLive(true);
+    syncLiveDateTime(location);
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -211,25 +385,59 @@ export function App() {
       }
 
       const question = queryInput.trim();
-      const prediction = evaluatePrashnaPrediction(resolvedLoc, date, time, category);
-      const currentLagnaIdx = prediction.kundali.lagnaRashiIndex;
+      const chartPreview = calculateKundali(resolvedLoc, date, time);
+      const currentLagnaIdx = chartPreview.lagnaRashiIndex;
+      const nextSlot = getNextQuestionSlot(lagnaStreak, currentLagnaIdx);
 
-      if (!canPredictForLagna(lagnaStreak, currentLagnaIdx)) {
-        const next = prediction.kundali.nextLagna;
+      if (nextSlot === null) {
+        const next = chartPreview.nextLagna;
         const resetAt = formatNextLagnaTime(next, date);
         const duration = formatDurationMinutes(next.minutesUntil);
         setErrors({
-          limit: `0/${MAX_PREDICTIONS_PER_LAGNA} predictions remaining — Maximum ${MAX_PREDICTIONS_PER_LAGNA} predictions reached for continuous ${prediction.kundali.lagnaRashi.iast} (${prediction.kundali.lagnaRashi.english}) Lagna. Next Lagna ${next.rashi.iast} (${next.rashi.english}) starts at ${resetAt} (in ${duration}), when you can predict 4 questions again.`,
+          limit: `0/${MAX_PREDICTIONS_PER_LAGNA} predictions remaining — Maximum ${MAX_PREDICTIONS_PER_LAGNA} predictions reached for continuous ${chartPreview.lagnaRashi.iast} (${chartPreview.lagnaRashi.english}) Lagna. Next Lagna ${next.rashi.iast} (${next.rashi.english}) starts at ${resetAt} (in ${duration}), when you can predict 4 questions again.`,
         });
         return;
       }
 
+      const prediction = evaluatePrashnaPrediction(
+        resolvedLoc,
+        date,
+        time,
+        category,
+        nextSlot,
+        question
+      );
+
       setErrors({});
-      setLagnaStreak((prev) => recordLagnaPrediction(prev, currentLagnaIdx));
+      setIsTimeLive(false); // Freeze time once "Answer This" predicts Muhurt
+      const nextStreak = recordLagnaPrediction(lagnaStreak, currentLagnaIdx);
+      setLagnaStreak(nextStreak);
 
       const nowIso = new Date().toISOString();
       const userId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const botId = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      const existingDb = loadPrashnaDb();
+      savePrashnaDb({
+        streak: nextStreak,
+        history: [
+          ...existingDb.history,
+          {
+            id: botId,
+            questionNumber: nextSlot,
+            anchorType: prediction.anchorType,
+            lagnaIndex: currentLagnaIdx,
+            lagnaName: chartPreview.lagnaRashi.iast,
+            category,
+            locationName: resolvedLoc.name,
+            date,
+            time,
+            queryText: question,
+            isFavourable: prediction.isFavourable,
+            createdAt: nowIso,
+          },
+        ],
+      });
 
       const userMsg: ChatMessage = {
         id: userId,
@@ -257,6 +465,32 @@ export function App() {
       setMessages((prev) => [...prev, userMsg, botMsg]);
       setActiveMessageId(botId);
       setQueryInput('');
+
+      // If Stock Market prediction is not favourable, notify next good time & arm watcher
+      if (prediction.nextGoodStockTime) {
+        const nextGood = prediction.nextGoodStockTime;
+        const nextTimeLabel =
+          nextGood.date !== date
+            ? `${nextGood.displayDate} ${nextGood.time12}`
+            : nextGood.time12;
+        const scoreLabel = `${nextGood.score >= 0 ? '+' : ''}${nextGood.score}`;
+
+        pushNotification(
+          'good-time-found',
+          `Next Good Time Found (${resolvedLoc.name})`,
+          `Next favourable window (${nextGood.directAnswer}) at ${resolvedLoc.name} starts at ${nextTimeLabel} (${nextGood.lagnaName} Lagna, Score ${scoreLabel}).`,
+          false
+        );
+
+        setArmedGoodTime({
+          locationName: resolvedLoc.name,
+          targetUtcMs: Date.parse(nextGood.utcIso),
+          timeLabel: nextTimeLabel,
+          lagnaName: nextGood.lagnaName,
+          directAnswer: nextGood.directAnswer,
+          score: nextGood.score,
+        });
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -276,20 +510,128 @@ export function App() {
                 Prashna Kundali AI
               </h1>
               <p className="text-xs text-slate-400">
-                Lagna-Based Sidereal Prediction Chatbot • Stock Market &amp; Marriage
+                Lagna-Based Sidereal Prediction Chatbot
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleLoadNarodaExample}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-500/20"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-              Load Naroda Example (15/12/2026 8:13 PM)
-            </button>
+            {/* Notification Center Button & Popover */}
+            <div ref={notifCenterRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNotifCenterOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setNotifications((items) =>
+                        items.map((it) => ({ ...it, read: true }))
+                      );
+                    }
+                    return next;
+                  });
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                  armedGoodTime || alertsEnabled
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                }`}
+              >
+                {armedGoodTime || alertsEnabled ? (
+                  <BellRing className="h-3.5 w-3.5 text-emerald-300" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5 text-amber-300" />
+                )}
+                <span>Notifications</span>
+                {notifications.filter((n) => !n.read).length > 0 && (
+                  <span className="rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-slate-950">
+                    {notifications.filter((n) => !n.read).length}
+                  </span>
+                )}
+              </button>
+
+              {isNotifCenterOpen && (
+                <div className="absolute right-0 z-40 mt-2 w-80 sm:w-96 rounded-2xl border border-amber-500/30 bg-slate-900/95 p-3.5 shadow-2xl backdrop-blur-xl">
+                  <div className="mb-2.5 flex items-center justify-between border-b border-slate-800 pb-2">
+                    <div>
+                      <h3 className="font-serif text-base font-semibold text-amber-200">
+                        Notification Center
+                      </h3>
+                      <p className="text-[11px] text-slate-400">
+                        Good-time alerts &amp; credit restorations
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleAlerts()}
+                      className={`rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                        alertsEnabled
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                      }`}
+                    >
+                      {alertsEnabled ? 'Desktop Alerts On' : 'Enable Desktop Alerts'}
+                    </button>
+                  </div>
+
+                  {armedGoodTime && (
+                    <div className="mb-2.5 rounded-xl border border-emerald-500/35 bg-emerald-950/30 p-2.5 text-[11px] text-emerald-200">
+                      <div className="font-semibold text-emerald-300">
+                        Watching for Next Good Time…
+                      </div>
+                      <div className="mt-0.5 text-slate-200">
+                        {armedGoodTime.locationName} •{' '}
+                        <strong className="font-mono">{armedGoodTime.timeLabel}</strong> (
+                        {armedGoodTime.lagnaName} Lagna)
+                      </div>
+                    </div>
+                  )}
+
+                  {notifications.length === 0 ? (
+                    <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+                      No notifications yet. Upcoming good-time windows and Lagna credit resets
+                      will appear here.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                        {notifications.map((item) => (
+                          <div
+                            key={item.id}
+                            className={`rounded-xl border p-2.5 text-xs ${
+                              item.kind === 'good-time-arrived' || item.kind === 'credit-restored'
+                                ? 'border-emerald-500/35 bg-emerald-950/25'
+                                : item.kind === 'good-time-found'
+                                  ? 'border-amber-500/30 bg-amber-950/20'
+                                  : 'border-slate-800 bg-slate-950/70'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-amber-100">{item.title}</span>
+                              <span className="font-mono text-[10px] text-slate-400">
+                                {item.createdAt}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                              {item.body}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setNotifications([])}
+                          className="text-[11px] text-slate-400 hover:text-slate-200"
+                        >
+                          Clear All
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             {messages.length > 0 && (
               <button
@@ -304,6 +646,31 @@ export function App() {
           </div>
         </div>
       </header>
+
+      {/* Credit Restored / Notification Toast */}
+      {restoredNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed right-4 bottom-4 z-50 max-w-sm rounded-2xl border border-emerald-400/50 bg-slate-900/95 p-3.5 shadow-2xl shadow-emerald-950/50 backdrop-blur-xl"
+        >
+          <div className="flex items-start gap-2.5">
+            <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <div className="flex-1">
+              <div className="text-xs font-bold text-emerald-300">{restoredNotice.title}</div>
+              <p className="mt-0.5 text-xs text-slate-200">{restoredNotice.body}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setRestoredNotice(null)}
+              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Responsive Layout */}
       <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:py-6">
@@ -321,9 +688,6 @@ export function App() {
                   <h2 className="font-serif text-lg font-semibold text-amber-200">
                     Prashna Details
                   </h2>
-                  <p className="text-xs text-slate-400">
-                    All 3 chart inputs + prediction type are mandatory
-                  </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
@@ -337,39 +701,12 @@ export function App() {
                     }`}
                   >
                     {remainingPredictions}/{MAX_PREDICTIONS_PER_LAGNA} predictions
-                    {liveInputChart ? ` • ${liveInputChart.lagnaRashi.iast}` : ''}
+                    {liveInputChart
+                      ? ` till ${formatNextLagnaTime(liveInputChart.nextLagna, date)} • ${liveInputChart.lagnaRashi.iast}`
+                      : ''}
                   </span>
                 </div>
               </div>
-
-              {liveInputChart && (
-                <div
-                  className={`mb-4 flex flex-wrap items-center justify-between gap-1.5 rounded-xl border px-3 py-2 text-[11px] ${
-                    isLimitExhausted
-                      ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
-                      : 'border-amber-500/20 bg-slate-950/65 text-slate-300'
-                  }`}
-                >
-                  <span>
-                    <strong className={isLimitExhausted ? 'text-rose-300' : 'text-amber-200'}>
-                      {remainingPredictions}/{MAX_PREDICTIONS_PER_LAGNA} predictions
-                    </strong>{' '}
-                    left in {liveInputChart.lagnaRashi.iast} Lagna
-                  </span>
-                  <span className="text-slate-400">
-                    Next Lagna:{' '}
-                    <strong className="text-amber-200">
-                      {liveInputChart.nextLagna.rashi.iast}
-                    </strong>{' '}
-                    starts at{' '}
-                    <strong className="font-mono text-emerald-300">
-                      {formatNextLagnaTime(liveInputChart.nextLagna, date)}
-                    </strong>{' '}
-                    (in {formatDurationMinutes(liveInputChart.nextLagna.minutesUntil)}) → resets to
-                    4/4
-                  </span>
-                </div>
-              )}
 
               <div className="space-y-4">
                 {/* 1st Mandatory Input: Location */}
@@ -380,7 +717,12 @@ export function App() {
                     onQueryTextChange={setLocationText}
                     onChange={(loc) => {
                       setLocation(loc);
-                      if (loc) setErrors((prev) => ({ ...prev, location: undefined }));
+                      if (loc) {
+                        setErrors((prev) => ({ ...prev, location: undefined }));
+                        if (isTimeLive) {
+                          syncLiveDateTime(loc);
+                        }
+                      }
                     }}
                     error={errors.location}
                   />
@@ -394,6 +736,9 @@ export function App() {
                           setLocation(preset);
                           setLocationText(preset.name);
                           setErrors((prev) => ({ ...prev, location: undefined }));
+                          if (isTimeLive) {
+                            syncLiveDateTime(preset);
+                          }
                         }}
                         className={`rounded-lg border px-2 py-0.5 text-[11px] transition ${
                           location?.name === preset.name
@@ -421,8 +766,9 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          setDate(getTodayDateString());
-                          setErrors((prev) => ({ ...prev, date: undefined }));
+                          setIsTimeLive(true);
+                          syncLiveDateTime(location);
+                          setErrors((prev) => ({ ...prev, date: undefined, time: undefined }));
                         }}
                         className="text-[11px] font-medium text-amber-300/80 hover:text-amber-200"
                       >
@@ -435,6 +781,7 @@ export function App() {
                       required
                       value={date}
                       onChange={(e) => {
+                        setIsTimeLive(false);
                         setDate(e.target.value);
                         setErrors((prev) => ({ ...prev, date: undefined }));
                       }}
@@ -449,23 +796,33 @@ export function App() {
                   </div>
 
                   <div>
-                    <div className="mb-1.5 flex items-center justify-between">
+                    <div className="mb-1.5 flex items-center justify-between gap-1">
                       <label
                         htmlFor="prashna-time"
                         className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-200/90"
                       >
                         <Clock className="h-3.5 w-3.5 text-amber-400" />
                         3. Time <span className="text-rose-400">*</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold tracking-wider ${
+                            isTimeLive
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {isTimeLive ? '● LIVE' : 'FROZEN'}
+                        </span>
                       </label>
                       <button
                         type="button"
                         onClick={() => {
-                          setTime(getCurrentTimeString());
-                          setErrors((prev) => ({ ...prev, time: undefined }));
+                          setIsTimeLive(true);
+                          syncLiveDateTime(location);
+                          setErrors((prev) => ({ ...prev, date: undefined, time: undefined }));
                         }}
                         className="text-[11px] font-medium text-amber-300/80 hover:text-amber-200"
                       >
-                        Now
+                        Now (Live)
                       </button>
                     </div>
                     <input
@@ -474,6 +831,7 @@ export function App() {
                       required
                       value={time}
                       onChange={(e) => {
+                        setIsTimeLive(false);
                         setTime(e.target.value);
                         setErrors((prev) => ({ ...prev, time: undefined }));
                       }}
@@ -513,18 +871,7 @@ export function App() {
                   >
                     <option value="">-- Select Prediction Option --</option>
                     <option value="Stock Market">Stock Market</option>
-                    <option value="Marriage">Marriage</option>
                   </select>
-                  {category && (
-                    <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-slate-300">
-                      {category === 'Stock Market' ? (
-                        <Briefcase className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                      ) : (
-                        <Heart className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-                      )}
-                      <span>{CATEGORY_CONFIG[category].shortDescription}</span>
-                    </div>
-                  )}
                   {errors.category && (
                     <p className="mt-1 text-xs text-rose-400">{errors.category}</p>
                   )}
@@ -652,35 +999,17 @@ export function App() {
             </form>
 
             {/* Chatbot Conversation Thread */}
-            <div className="rounded-2xl border border-amber-500/20 bg-slate-900/80 p-4 shadow-xl backdrop-blur-md">
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="font-serif text-lg font-semibold text-amber-200">
-                  Prashna Chat Responses
-                </h2>
-                <span className="text-[11px] text-slate-400">
-                  {messages.filter((m) => m.role === 'assistant').length} predictions
-                </span>
-              </div>
-
-              {messages.length === 0 ? (
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs leading-relaxed text-slate-300">
-                  <p className="font-semibold text-amber-200">How Prashna Prediction Works:</p>
-                  <ol className="mt-2 list-inside list-decimal space-y-1 text-slate-400">
-                    <li>
-                      Enter <strong className="text-slate-200">Location</strong> (GPS or manual),{' '}
-                      <strong className="text-slate-200">Date</strong>, and{' '}
-                      <strong className="text-slate-200">Time</strong>.
-                    </li>
-                    <li>
-                      <strong className="text-slate-200">Choose Topic</strong> from the dropdown.
-                    </li>
-                    <li>
-                      Type your question to cast the Prashna Kundali and get answer with verdict
-                      alongside the full Kundali chart &amp; planetary table.
-                    </li>
-                  </ol>
+            {messages.length > 0 && (
+              <div className="rounded-2xl border border-amber-500/20 bg-slate-900/80 p-4 shadow-xl backdrop-blur-md">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="font-serif text-lg font-semibold text-amber-200">
+                    Prashna Chat Responses
+                  </h2>
+                  <span className="text-[11px] text-slate-400">
+                    {messages.filter((m) => m.role === 'assistant').length} predictions
+                  </span>
                 </div>
-              ) : (
+
                 <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
                   {messages.map((msg) => {
                     if (msg.role === 'user') {
@@ -704,6 +1033,36 @@ export function App() {
 
                     const pred = msg.prediction!;
                     const isSelected = activePrediction === pred;
+                    const smBias = pred.stockMarketAnalysis?.bias;
+                    const cardTheme = smBias
+                      ? smBias === 'CALL'
+                        ? 'border-emerald-500/45 bg-emerald-950/35 hover:border-emerald-400/70'
+                        : smBias === 'PUT'
+                          ? 'border-rose-500/40 bg-rose-950/25 hover:border-rose-400/65'
+                          : 'border-amber-500/40 bg-amber-950/25 hover:border-amber-400/65'
+                      : pred.isFavourable
+                        ? 'border-emerald-500/45 bg-emerald-950/35 hover:border-emerald-400/70'
+                        : 'border-rose-500/40 bg-rose-950/25 hover:border-rose-400/65';
+
+                    const titleColor = smBias
+                      ? smBias === 'CALL'
+                        ? 'text-emerald-300'
+                        : smBias === 'PUT'
+                          ? 'text-rose-300'
+                          : 'text-amber-300'
+                      : pred.isFavourable
+                        ? 'text-emerald-300'
+                        : 'text-rose-300';
+
+                    const badgeTone = smBias
+                      ? smBias === 'CALL'
+                        ? 'bg-emerald-500/20 text-emerald-200'
+                        : smBias === 'PUT'
+                          ? 'bg-rose-500/20 text-rose-200'
+                          : 'bg-amber-500/20 text-amber-200'
+                      : pred.isFavourable
+                        ? 'bg-emerald-500/20 text-emerald-200'
+                        : 'bg-rose-500/20 text-rose-200';
 
                     return (
                       <div key={msg.id} className="flex justify-start">
@@ -716,25 +1075,21 @@ export function App() {
                               setActiveMessageId(msg.id);
                             }
                           }}
-                          className={`w-full cursor-pointer rounded-2xl rounded-tl-sm border p-3.5 transition ${
-                            pred.isFavourable
-                              ? 'border-emerald-500/45 bg-emerald-950/35 hover:border-emerald-400/70'
-                              : 'border-rose-500/40 bg-rose-950/25 hover:border-rose-400/65'
-                          } ${isSelected ? 'ring-2 ring-amber-400/40' : ''}`}
+                          className={`w-full cursor-pointer rounded-2xl rounded-tl-sm border p-3.5 transition ${cardTheme} ${
+                            isSelected ? 'ring-2 ring-amber-400/40' : ''
+                          }`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2">
                               {pred.isFavourable ? (
                                 <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
+                              ) : smBias === 'NO-TRADE' ? (
+                                <AlertTriangle className="h-5 w-5 shrink-0 text-amber-400" />
                               ) : (
                                 <XCircle className="h-5 w-5 shrink-0 text-rose-400" />
                               )}
                               <div>
-                                <div
-                                  className={`text-sm font-bold ${
-                                    pred.isFavourable ? 'text-emerald-300' : 'text-rose-300'
-                                  }`}
-                                >
+                                <div className={`text-sm font-bold ${titleColor}`}>
                                   {pred.verdictTitle}
                                 </div>
                                 <div className="text-[11px] text-slate-400">
@@ -744,15 +1099,16 @@ export function App() {
                               </div>
                             </div>
 
-                            <span
-                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                pred.isFavourable
-                                  ? 'bg-emerald-500/20 text-emerald-200'
-                                  : 'bg-rose-500/20 text-rose-200'
-                              }`}
-                            >
-                              {pred.isFavourable ? 'YES' : 'NO'}
-                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+                                Q{pred.questionNumber}/4
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${badgeTone}`}
+                              >
+                                {smBias ?? (pred.isFavourable ? 'YES' : 'NO')}
+                              </span>
+                            </div>
                           </div>
 
                           <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl border border-slate-800/90 bg-slate-950/60 p-2 text-xs">
@@ -777,14 +1133,25 @@ export function App() {
                           <p className="mt-2 text-xs leading-relaxed text-slate-300">
                             {pred.verdictSummary}
                           </p>
+
+                          {pred.nextGoodStockTime && (
+                            <div className="mt-2 rounded-xl border border-amber-500/30 bg-amber-950/25 px-2.5 py-2 text-[11px] text-amber-100">
+                              <strong className="text-amber-300">Next Good Time ({msg.locationName}):</strong>{' '}
+                              {pred.nextGoodStockTime.date !== msg.date
+                                ? `${pred.nextGoodStockTime.displayDate} ${pred.nextGoodStockTime.time12}`
+                                : pred.nextGoodStockTime.time12}{' '}
+                              ({pred.nextGoodStockTime.lagnaName} Lagna •{' '}
+                              {pred.nextGoodStockTime.directAnswer})
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
                   })}
                   <div ref={chatEndRef} />
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </section>
 
           {/* RIGHT COLUMN: Always-Visible Kundali Chart, House Check & Full Planetary Table */}
@@ -839,6 +1206,18 @@ export function App() {
                   </div>
                 </div>
 
+                {/* Stock Market Daily Call / Put Prashna Verdict + House & Lord Breakdown (only after clicking Answer This) */}
+                {activePrediction?.stockMarketAnalysis && (
+                  <StockMarketBreakdown
+                    analysis={activePrediction.stockMarketAnalysis}
+                    lagnaWindowTill={formatNextLagnaTime(
+                      activePrediction.kundali.nextLagna,
+                      activePrediction.kundali.input.date
+                    )}
+                    lagnaName={activePrediction.lagnaRashi.iast}
+                  />
+                )}
+
                 {/* North / South Indian Kundali SVG Chart */}
                 <KundaliCharts
                   kundali={displayedPrediction.kundali}
@@ -858,20 +1237,10 @@ export function App() {
                 <h2 className="font-serif text-2xl font-semibold text-amber-100">
                   Prashna Kundali &amp; Planetary Table
                 </h2>
-                <p className="mt-2 max-w-md text-sm text-slate-400">
-                  Choose your location (GPS or manual city like{' '}
-                  <span className="text-amber-200">Naroda, Ahmedabad</span>), date, and time on the
-                  left to generate the live sidereal Kundali chart, Lagna Lord check, and complete
-                  planetary table.
+                <p className="mt-2 max-w-sm text-sm text-slate-400">
+                  Enter location, date, and time to generate the live Kundali chart and planetary
+                  table.
                 </p>
-                <button
-                  type="button"
-                  onClick={handleLoadNarodaExample}
-                  className="mt-5 inline-flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  Try Example: Naroda, Ahmedabad (15/12/2026 8:13 PM)
-                </button>
               </div>
             )}
           </section>

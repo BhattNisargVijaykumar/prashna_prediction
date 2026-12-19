@@ -75,9 +75,10 @@ export const CATEGORY_CONFIG: Record<
     shortDescription:
       'Lagna-based Prashna Kundali Muhurt analysis for Stock Market decisions.',
     sampleQuestions: [
-      'Is today favourable for buying equity positions or positional trades?',
-      'Will my short-term stock market investment give positive returns?',
-      'Is this Prashna moment auspicious to enter a new trade?',
+      'Can I call in option trading?',
+      'Can I put in option trading?',
+      'Can I buy any stock?',
+      'Can I sell any stock?',
     ],
   },
   Marriage: {

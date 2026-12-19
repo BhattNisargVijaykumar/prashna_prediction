@@ -1,3 +1,5 @@
+import type { QuestionSlot } from './types';
+
 export const MAX_PREDICTIONS_PER_LAGNA = 4;
 
 export interface LagnaStreak {
@@ -13,6 +15,19 @@ export function getRemainingPredictions(
     return MAX_PREDICTIONS_PER_LAGNA;
   }
   return Math.max(0, MAX_PREDICTIONS_PER_LAGNA - streak.usedCount);
+}
+
+export function getNextQuestionSlot(
+  streak: LagnaStreak | null,
+  currentLagnaIndex: number
+): QuestionSlot | null {
+  if (!streak || streak.lagnaIndex !== currentLagnaIndex) {
+    return 1;
+  }
+  if (streak.usedCount >= MAX_PREDICTIONS_PER_LAGNA) {
+    return null;
+  }
+  return (streak.usedCount + 1) as QuestionSlot;
 }
 
 export function canPredictForLagna(

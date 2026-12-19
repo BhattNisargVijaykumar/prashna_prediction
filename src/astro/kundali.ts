@@ -1,15 +1,23 @@
 import * as Astronomy from 'astronomy-engine';
 import { CATEGORY_CONFIG, NAKSHATRAS, PLANET_META, RASHIS } from './constants';
+import {
+  buildDirectStockAnswer,
+  detectStockQuestionIntent,
+  evaluateStockMarketPrashna,
+} from './stockMarketPrashna';
 import { formatUtcInTimeZone, zonedDateTimeToUtc } from './timezone';
 import type {
+  AnchorType,
   HouseInfo,
   KundaliChart,
   LocationInfo,
+  NextGoodStockTimeInfo,
   NextLagnaInfo,
   PlanetId,
   PlanetPosition,
   PrashnaPredictionResult,
   PredictionCategory,
+  QuestionSlot,
 } from './types';
 
 export function normalizeDegrees(deg: number): number {
@@ -228,6 +236,81 @@ export function findNextLagnaTransition(
   };
 }
 
+/**
+ * Scans forward over the next 24 hours (15-min coarse steps + 1-min refinement)
+ * to find the next favourable Stock Market window matching the user's question intent.
+ */
+export function findNextFavourableStockTime(
+  location: LocationInfo,
+  date: string,
+  timeStr: string,
+  queryText: string,
+  questionNumber: QuestionSlot = 1
+): NextGoodStockTimeInfo | undefined {
+  const zoned = zonedDateTimeToUtc(date, timeStr, location.timezone);
+  const startMs = zoned.utcDate.getTime();
+  const intent = detectStockQuestionIntent(queryText);
+
+  const evaluateAtMs = (ms: number) => {
+    const dt = new Date(ms);
+    const fmt = formatUtcInTimeZone(dt, location.timezone);
+    const chart = calculateKundali(location, fmt.date, fmt.time24);
+    const { anchorRashiIndex } = getAnchorForQuestion(chart, questionNumber);
+    const anchorLord = RASHIS[anchorRashiIndex].lord;
+    const anchorLordPos = chart.planets.find((p) => p.id === anchorLord)!;
+    const targetRashiIndex = (anchorRashiIndex + 4) % 12;
+    const anchorAligned = anchorLordPos.rashiIndex === targetRashiIndex;
+
+    const analysis = evaluateStockMarketPrashna(chart, anchorAligned, queryText);
+    const { isActionFavourable } = buildDirectStockAnswer(intent, analysis.bias);
+    return { fmt, chart, analysis, isActionFavourable, dt };
+  };
+
+  // Coarse 15-minute scan across 24 hours (96 steps)
+  const stepMs = 15 * 60 * 1000;
+  let hitStepMs: number | null = null;
+  for (let i = 1; i <= 96; i++) {
+    const candidateMs = startMs + i * stepMs;
+    const res = evaluateAtMs(candidateMs);
+    if (res.isActionFavourable) {
+      hitStepMs = candidateMs;
+      break;
+    }
+  }
+
+  if (hitStepMs === null) {
+    return undefined;
+  }
+
+  // Refine back up to 14 minutes in 1-minute steps to find the earliest good minute
+  let bestMs = hitStepMs;
+  const searchStart = Math.max(startMs + 60_000, hitStepMs - stepMs + 60_000);
+  for (let m = searchStart; m <= hitStepMs; m += 60_000) {
+    const res = evaluateAtMs(m);
+    if (res.isActionFavourable) {
+      bestMs = m;
+      break;
+    }
+  }
+
+  const finalRes = evaluateAtMs(bestMs);
+  const minutesUntil = Math.max(1, Math.round((bestMs - startMs) / 60000));
+
+  return {
+    found: true,
+    date: finalRes.fmt.date,
+    displayDate: finalRes.fmt.displayDate,
+    time24: finalRes.fmt.time24,
+    time12: finalRes.fmt.time12,
+    utcIso: finalRes.dt.toISOString(),
+    minutesUntil,
+    lagnaName: finalRes.chart.lagnaRashi.iast,
+    biasLabel: finalRes.analysis.biasLabel,
+    score: finalRes.analysis.score,
+    directAnswer: finalRes.analysis.directAnswer,
+  };
+}
+
 export function calculateKundali(
   location: LocationInfo,
   date: string,
@@ -325,42 +408,129 @@ export function calculateKundali(
   };
 }
 
+function getAnchorForQuestion(
+  kundali: KundaliChart,
+  questionNumber: QuestionSlot
+): { anchorType: AnchorType; anchorRashiIndex: number } {
+  if (questionNumber === 1) {
+    return { anchorType: 'Lagna', anchorRashiIndex: kundali.lagnaRashiIndex };
+  }
+  const planetMap: Record<2 | 3 | 4, { anchorType: AnchorType; planetId: PlanetId }> = {
+    2: { anchorType: 'Chandra', planetId: 'Moon' },
+    3: { anchorType: 'Surya', planetId: 'Sun' },
+    4: { anchorType: 'Guru', planetId: 'Jupiter' },
+  };
+  const { anchorType, planetId } = planetMap[questionNumber];
+  const pos = kundali.planets.find((p) => p.id === planetId)!;
+  return { anchorType, anchorRashiIndex: pos.rashiIndex };
+}
+
 /**
- * Evaluates a Prashna prediction for Stock Market (5th House) or Marriage (7th House).
- * Positive ("Yes — Prediction is Favourable") when the Lagna Lord's current Rashi
- * matches the Target House's Rashi (i.e., Lagna Lord is seated in the 5th/7th house).
+ * Evaluates a Prashna prediction for Stock Market (5th from anchor) or Marriage (7th from anchor).
+ * Question 1 anchors from Lagna, Question 2 from Chandra (Moon),
+ * Question 3 from Surya (Sun), and Question 4 from Guru (Jupiter).
+ * Positive ("YES — Prediction is Favourable") when the anchor Rashi's lord sits
+ * in the target Rashi counted from the anchor.
  */
 export function evaluatePrashnaPrediction(
   location: LocationInfo,
   date: string,
   timeStr: string,
-  category: PredictionCategory
+  category: PredictionCategory,
+  questionNumber: QuestionSlot = 1,
+  queryText = ''
 ): PrashnaPredictionResult {
   const kundali = calculateKundali(location, date, timeStr);
   const config = CATEGORY_CONFIG[category];
   const targetHouseNumber = config.targetHouse;
-  const targetHouse = kundali.houses[targetHouseNumber - 1];
-  const targetHouseRashi = targetHouse.rashi;
+
+  const { anchorType, anchorRashiIndex } = getAnchorForQuestion(kundali, questionNumber);
+  const anchorRashi = RASHIS[anchorRashiIndex];
+  const anchorLord = anchorRashi.lord;
+  const anchorLordPos = kundali.planets.find((p) => p.id === anchorLord)!;
+  const anchorLordRashi = RASHIS[anchorLordPos.rashiIndex];
+
+  const targetRashiIndex = (anchorRashiIndex + targetHouseNumber - 1) % 12;
+  const targetHouseRashi = RASHIS[targetRashiIndex];
+
   const lagnaLordPos = kundali.lagnaLordPosition;
   const lagnaLordRashi = RASHIS[lagnaLordPos.rashiIndex];
   const lagnaLordMeta = PLANET_META[kundali.lagnaLord];
 
-  const isFavourable = lagnaLordRashi.index === targetHouseRashi.index;
+  const anchorAligned = anchorLordRashi.index === targetHouseRashi.index;
+
+  if (category === 'Stock Market') {
+    const stockMarketAnalysis = evaluateStockMarketPrashna(
+      kundali,
+      anchorAligned,
+      queryText
+    );
+    const { isActionFavourable } = buildDirectStockAnswer(
+      stockMarketAnalysis.questionIntent,
+      stockMarketAnalysis.bias
+    );
+    const verdictTitle = stockMarketAnalysis.directAnswer;
+    const nextGoodStockTime = !isActionFavourable
+      ? findNextFavourableStockTime(
+          location,
+          date,
+          timeStr,
+          queryText,
+          questionNumber
+        )
+      : undefined;
+
+    const verdictSummary = `${stockMarketAnalysis.directAnswer} (${stockMarketAnalysis.biasLabel}, Score ${
+      stockMarketAnalysis.score >= 0 ? '+' : ''
+    }${stockMarketAnalysis.score}/100, Strength: ${stockMarketAnalysis.strength}). ${stockMarketAnalysis.tajikaNote} ${stockMarketAnalysis.moonNote}`;
+
+    const ruleExplanation = `Stock Market Prediction #${questionNumber} (${kundali.lagnaRashi.iast} Lagna): ${stockMarketAnalysis.directAnswer} — ${stockMarketAnalysis.biasLabel}.`;
+
+    return {
+      category,
+      questionNumber,
+      anchorType,
+      anchorRashi,
+      anchorLord,
+      anchorLordRashi,
+      targetHouseNumber,
+      targetHouseLabel: config.houseLabel,
+      targetHouseRashi,
+      lagnaRashi: kundali.lagnaRashi,
+      lagnaLord: kundali.lagnaLord,
+      lagnaLordName: `${lagnaLordMeta.sanskrit} (${lagnaLordMeta.name})`,
+      lagnaLordRashi,
+      isFavourable: isActionFavourable,
+      verdictTitle,
+      verdictSummary,
+      ruleExplanation,
+      stockMarketAnalysis,
+      nextGoodStockTime,
+      kundali,
+    };
+  }
+
+  const isFavourable = anchorAligned;
 
   const verdictTitle = isFavourable
     ? 'YES — Prediction is Favourable'
     : 'NO — Prediction is Not Favourable';
 
   const verdictSummary = isFavourable
-    ? `Favourable Muhurt for ${category}: Based on the current Prashna Kundali (${kundali.lagnaRashi.iast} Lagna), the planetary alignment is positive.`
-    : `Not Favourable for ${category}: Based on the current Prashna Kundali (${kundali.lagnaRashi.iast} Lagna), the planetary alignment is not favourable at this time.`;
+    ? `Favourable Muhurt for ${category} (Prediction #${questionNumber}): Based on the current Prashna Kundali (${kundali.lagnaRashi.iast} Lagna), the planetary alignment is positive.`
+    : `Not Favourable for ${category} (Prediction #${questionNumber}): Based on the current Prashna Kundali (${kundali.lagnaRashi.iast} Lagna), the planetary alignment is not favourable at this time.`;
 
-  const ruleExplanation = `Prashna Kundali evaluated for ${category} with ${kundali.lagnaRashi.iast} (${kundali.lagnaRashi.english}) Lagna and Lagna Lord ${lagnaLordMeta.sanskrit} (${lagnaLordMeta.name}) in ${lagnaLordRashi.iast} (${lagnaLordRashi.english}). Prediction: ${
+  const ruleExplanation = `Prashna Kundali prediction #${questionNumber} evaluated for ${category} (${kundali.lagnaRashi.iast} Lagna). Verdict: ${
     isFavourable ? 'Favourable (YES)' : 'Not Favourable (NO)'
   }.`;
 
   return {
     category,
+    questionNumber,
+    anchorType,
+    anchorRashi,
+    anchorLord,
+    anchorLordRashi,
     targetHouseNumber,
     targetHouseLabel: config.houseLabel,
     targetHouseRashi,
