@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   calculateKundali,
   evaluatePrashnaPrediction,
-  findNextFavourableStockTime,
 } from './kundali';
 import {
   canPredictForLagna,
@@ -78,7 +77,9 @@ describe('Kundali & Prashna prediction engine', () => {
     expect(sm.disclaimer).toContain('not SEBI-registered financial advice');
   });
 
-  it('answers directly based on user Stock Market question intent (Call / Put / Buy / Sell)', () => {
+  it('evaluates Q1 negative for Karka Lagna when 5th lord Mars is in 2nd (not in 4,7,8 vision)', () => {
+    // Naroda 2026-12-15 20:13 -> Lagna=Karka, 5th=Vrishchika (Lord=Mars), Mars is in Simha (2nd from Karka)
+    // Mars vision is 4,7,8 -> 4=Tula(Ve), 7=Makara(Ra), 8=Kumbha(Mo) -> Mars not in 4,7,8 => NO
     const callQ = evaluatePrashnaPrediction(
       NARODA,
       '2026-12-15',
@@ -87,8 +88,10 @@ describe('Kundali & Prashna prediction engine', () => {
       1,
       'Can I call in option trading?'
     );
-    expect(callQ.stockMarketAnalysis!.questionIntent).toBe('CALL');
-    expect(callQ.verdictTitle).toMatch(/^(YES — You can Call|NO — Cannot Call)$/);
+    expect(callQ.lagnaRashi.iast).toBe('Karka');
+    expect(callQ.targetHouseRashi.iast).toBe('Vṛścika');
+    expect(callQ.isFavourable).toBe(false);
+    expect(callQ.verdictTitle).toBe('NO — Cannot Call');
 
     const putQ = evaluatePrashnaPrediction(
       NARODA,
@@ -124,40 +127,21 @@ describe('Kundali & Prashna prediction engine', () => {
     expect(sellQ.verdictTitle).toMatch(/^(YES — You can Sell|NO — Cannot Sell)$/);
   });
 
-  it('finds the next favourable Stock Market window within 24 hours when current prediction is unfavourable', () => {
-    const nextGood = findNextFavourableStockTime(
+  it('evaluates Q1 positive when 5th lord sits in its vision position (Kanya Lagna, Saturn in 7th)', () => {
+    // At 02:00 IST on 2026-12-15 in Naroda, Lagna is Kanya, 5th is Makara (Lord=Saturn in Meena, 7th from Kanya)
+    // Saturn visions are [3, 7, 10] -> 7 matches => YES!
+    const result = evaluatePrashnaPrediction(
       NARODA,
-      '2026-12-19',
-      '16:30',
-      'Can I call in option trading?',
-      1
+      '2026-12-15',
+      '02:00',
+      'Stock Market',
+      1,
+      'Can I call in option trading?'
     );
-    if (nextGood) {
-      expect(nextGood.found).toBe(true);
-      expect(nextGood.minutesUntil).toBeGreaterThan(0);
-      expect(nextGood.minutesUntil).toBeLessThanOrEqual(24 * 60);
-      const check = evaluatePrashnaPrediction(
-        NARODA,
-        nextGood.date,
-        nextGood.time24,
-        'Stock Market',
-        1,
-        'Can I call in option trading?'
-      );
-      expect(check.isFavourable).toBe(true);
-    }
-  });
-
-  it('gives higher Stock Market score when 5th & 1st lords are strong (Mesha Lagna, Mars in Simha)', () => {
-    // At 14:30 IST on 2026-12-15 in Naroda, Lagna is Mesha (Lord = Mars), Mars is in Simha (House 5)
-    const result = evaluatePrashnaPrediction(NARODA, '2026-12-15', '14:30', 'Stock Market', 1);
-    expect(result.lagnaRashi.iast).toBe('Meṣa');
-    expect(result.lagnaLord).toBe('Mars');
-    expect(result.lagnaLordRashi.iast).toBe('Siṃha');
-    expect(result.targetHouseRashi.iast).toBe('Siṃha');
-    expect(result.stockMarketAnalysis).toBeDefined();
-    expect(result.stockMarketAnalysis!.layerScores.anchorAlignment).toBe(10);
-    expect(result.stockMarketAnalysis!.score).toBeGreaterThan(0);
+    expect(result.lagnaRashi.iast).toBe('Kanyā');
+    expect(result.targetHouseRashi.iast).toBe('Makara');
+    expect(result.isFavourable).toBe(true);
+    expect(result.verdictTitle).toBe('YES — You can Call');
   });
 
   it('increments all 12 house sign numbers strictly counter-clockwise for every Lagna', () => {
@@ -197,34 +181,51 @@ describe('Kundali & Prashna prediction engine', () => {
 });
 
 describe('Per-Lagna 4-prediction limit and reset', () => {
-  it('allows up to 4 predictions on the same Lagna, blocks the 5th (0/4), and resets when Lagna changes', () => {
+  it('allows up to 4 predictions on the same Lagna window, blocks the 5th (0/4), and resets for a new Lagna or a new day with the same Lagna', () => {
     let streak: LagnaStreak | null = null;
-    const karkaIndex = 3;
-    const simhaIndex = 4;
+    const vrishabhaIndex = 1;
+    const mithunaIndex = 2;
+    const yesterdayWindowEnd = '2026-12-27T11:35:00.000Z';
+    const todayWindowEnd = '2026-12-28T11:31:00.000Z';
+    const mithunaWindowEnd = '2026-12-28T13:45:00.000Z';
 
-    expect(getRemainingPredictions(streak, karkaIndex)).toBe(MAX_PREDICTIONS_PER_LAGNA);
-    expect(canPredictForLagna(streak, karkaIndex)).toBe(true);
+    expect(getRemainingPredictions(streak, vrishabhaIndex, yesterdayWindowEnd)).toBe(
+      MAX_PREDICTIONS_PER_LAGNA
+    );
+    expect(canPredictForLagna(streak, vrishabhaIndex, yesterdayWindowEnd)).toBe(true);
 
-    // Predictions 1..4 for Karka
+    // Predictions 1..4 for yesterday's Vrishabha Lagna window
     for (let i = 1; i <= 4; i++) {
-      expect(canPredictForLagna(streak, karkaIndex)).toBe(true);
-      streak = recordLagnaPrediction(streak, karkaIndex);
-      expect(getRemainingPredictions(streak, karkaIndex)).toBe(4 - i);
+      expect(canPredictForLagna(streak, vrishabhaIndex, yesterdayWindowEnd)).toBe(true);
+      streak = recordLagnaPrediction(
+        streak,
+        vrishabhaIndex,
+        '2026-12-27',
+        '16:30',
+        yesterdayWindowEnd
+      );
+      expect(getRemainingPredictions(streak, vrishabhaIndex, yesterdayWindowEnd)).toBe(4 - i);
     }
 
-    // Limit exhausted for Karka (0/4 remaining)
-    expect(getRemainingPredictions(streak, karkaIndex)).toBe(0);
-    expect(canPredictForLagna(streak, karkaIndex)).toBe(false);
+    // Limit exhausted for yesterday's Vrishabha window (0/4 remaining)
+    expect(getRemainingPredictions(streak, vrishabhaIndex, yesterdayWindowEnd)).toBe(0);
+    expect(canPredictForLagna(streak, vrishabhaIndex, yesterdayWindowEnd)).toBe(false);
 
-    // When Lagna changes to Simha, quota resets to 4/4
-    expect(getRemainingPredictions(streak, simhaIndex)).toBe(4);
-    expect(canPredictForLagna(streak, simhaIndex)).toBe(true);
+    // Today's Vrishabha Lagna is a different date/window -> must allow 4/4 predictions again!
+    expect(getRemainingPredictions(streak, vrishabhaIndex, todayWindowEnd)).toBe(4);
+    expect(canPredictForLagna(streak, vrishabhaIndex, todayWindowEnd)).toBe(true);
+    expect(getNextQuestionSlot(streak, vrishabhaIndex, todayWindowEnd)).toBe(1);
 
-    // Predicting in Simha starts a new streak at 3/4 remaining
-    streak = recordLagnaPrediction(streak, simhaIndex);
-    expect(getRemainingPredictions(streak, simhaIndex)).toBe(3);
-    // Switching back after Simha predicted also gives Karka 4/4 again
-    expect(getRemainingPredictions(streak, karkaIndex)).toBe(4);
+    // When Lagna changes to Mithuna, quota also resets to 4/4
+    expect(getRemainingPredictions(streak, mithunaIndex, mithunaWindowEnd)).toBe(4);
+    streak = recordLagnaPrediction(
+      streak,
+      mithunaIndex,
+      '2026-12-28',
+      '17:15',
+      mithunaWindowEnd
+    );
+    expect(getRemainingPredictions(streak, mithunaIndex, mithunaWindowEnd)).toBe(3);
   });
 
   it('computes the exact next Lagna start time when the 4/4 prediction quota resets', () => {
@@ -274,16 +275,18 @@ describe('Per-Lagna 4-prediction limit and reset', () => {
 
     // Verify slot progression 1 -> 2 -> 3 -> 4 -> null -> reset to 1
     let streak: LagnaStreak | null = null;
-    expect(getNextQuestionSlot(streak, 3)).toBe(1);
-    streak = recordLagnaPrediction(streak, 3);
-    expect(getNextQuestionSlot(streak, 3)).toBe(2);
-    streak = recordLagnaPrediction(streak, 3);
-    expect(getNextQuestionSlot(streak, 3)).toBe(3);
-    streak = recordLagnaPrediction(streak, 3);
-    expect(getNextQuestionSlot(streak, 3)).toBe(4);
-    streak = recordLagnaPrediction(streak, 3);
-    expect(getNextQuestionSlot(streak, 3)).toBeNull();
+    const winA = '2026-12-15T16:50:00.000Z';
+    const winB = '2026-12-15T19:00:00.000Z';
+    expect(getNextQuestionSlot(streak, 3, winA)).toBe(1);
+    streak = recordLagnaPrediction(streak, 3, '2026-12-15', '20:13', winA);
+    expect(getNextQuestionSlot(streak, 3, winA)).toBe(2);
+    streak = recordLagnaPrediction(streak, 3, '2026-12-15', '20:15', winA);
+    expect(getNextQuestionSlot(streak, 3, winA)).toBe(3);
+    streak = recordLagnaPrediction(streak, 3, '2026-12-15', '20:17', winA);
+    expect(getNextQuestionSlot(streak, 3, winA)).toBe(4);
+    streak = recordLagnaPrediction(streak, 3, '2026-12-15', '20:20', winA);
+    expect(getNextQuestionSlot(streak, 3, winA)).toBeNull();
     // Different Lagna (4) resets back to Question 1
-    expect(getNextQuestionSlot(streak, 4)).toBe(1);
+    expect(getNextQuestionSlot(streak, 4, winB)).toBe(1);
   });
 });

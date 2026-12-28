@@ -132,20 +132,6 @@ export interface StockMarketPrashnaAnalysis {
   disclaimer: string;
 }
 
-export interface NextGoodStockTimeInfo {
-  found: boolean;
-  date: string; // YYYY-MM-DD in location timezone
-  displayDate: string; // DD/MM/YYYY
-  time24: string; // HH:mm
-  time12: string; // h:mm AM/PM
-  utcIso: string;
-  minutesUntil: number;
-  lagnaName: string;
-  biasLabel: string;
-  score: number;
-  directAnswer: string;
-}
-
 export interface PrashnaPredictionResult {
   category: PredictionCategory;
   questionNumber: QuestionSlot;
@@ -165,7 +151,6 @@ export interface PrashnaPredictionResult {
   verdictSummary: string;
   ruleExplanation: string;
   stockMarketAnalysis?: StockMarketPrashnaAnalysis;
-  nextGoodStockTime?: NextGoodStockTimeInfo;
   kundali: KundaliChart;
 }
 

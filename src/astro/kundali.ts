@@ -1,17 +1,12 @@
 import * as Astronomy from 'astronomy-engine';
 import { CATEGORY_CONFIG, NAKSHATRAS, PLANET_META, RASHIS } from './constants';
-import {
-  buildDirectStockAnswer,
-  detectStockQuestionIntent,
-  evaluateStockMarketPrashna,
-} from './stockMarketPrashna';
+import { evaluateStockMarketPrashna } from './stockMarketPrashna';
 import { formatUtcInTimeZone, zonedDateTimeToUtc } from './timezone';
 import type {
   AnchorType,
   HouseInfo,
   KundaliChart,
   LocationInfo,
-  NextGoodStockTimeInfo,
   NextLagnaInfo,
   PlanetId,
   PlanetPosition,
@@ -236,81 +231,6 @@ export function findNextLagnaTransition(
   };
 }
 
-/**
- * Scans forward over the next 24 hours (15-min coarse steps + 1-min refinement)
- * to find the next favourable Stock Market window matching the user's question intent.
- */
-export function findNextFavourableStockTime(
-  location: LocationInfo,
-  date: string,
-  timeStr: string,
-  queryText: string,
-  questionNumber: QuestionSlot = 1
-): NextGoodStockTimeInfo | undefined {
-  const zoned = zonedDateTimeToUtc(date, timeStr, location.timezone);
-  const startMs = zoned.utcDate.getTime();
-  const intent = detectStockQuestionIntent(queryText);
-
-  const evaluateAtMs = (ms: number) => {
-    const dt = new Date(ms);
-    const fmt = formatUtcInTimeZone(dt, location.timezone);
-    const chart = calculateKundali(location, fmt.date, fmt.time24);
-    const { anchorRashiIndex } = getAnchorForQuestion(chart, questionNumber);
-    const anchorLord = RASHIS[anchorRashiIndex].lord;
-    const anchorLordPos = chart.planets.find((p) => p.id === anchorLord)!;
-    const targetRashiIndex = (anchorRashiIndex + 4) % 12;
-    const anchorAligned = anchorLordPos.rashiIndex === targetRashiIndex;
-
-    const analysis = evaluateStockMarketPrashna(chart, anchorAligned, queryText);
-    const { isActionFavourable } = buildDirectStockAnswer(intent, analysis.bias);
-    return { fmt, chart, analysis, isActionFavourable, dt };
-  };
-
-  // Coarse 15-minute scan across 24 hours (96 steps)
-  const stepMs = 15 * 60 * 1000;
-  let hitStepMs: number | null = null;
-  for (let i = 1; i <= 96; i++) {
-    const candidateMs = startMs + i * stepMs;
-    const res = evaluateAtMs(candidateMs);
-    if (res.isActionFavourable) {
-      hitStepMs = candidateMs;
-      break;
-    }
-  }
-
-  if (hitStepMs === null) {
-    return undefined;
-  }
-
-  // Refine back up to 14 minutes in 1-minute steps to find the earliest good minute
-  let bestMs = hitStepMs;
-  const searchStart = Math.max(startMs + 60_000, hitStepMs - stepMs + 60_000);
-  for (let m = searchStart; m <= hitStepMs; m += 60_000) {
-    const res = evaluateAtMs(m);
-    if (res.isActionFavourable) {
-      bestMs = m;
-      break;
-    }
-  }
-
-  const finalRes = evaluateAtMs(bestMs);
-  const minutesUntil = Math.max(1, Math.round((bestMs - startMs) / 60000));
-
-  return {
-    found: true,
-    date: finalRes.fmt.date,
-    displayDate: finalRes.fmt.displayDate,
-    time24: finalRes.fmt.time24,
-    time12: finalRes.fmt.time12,
-    utcIso: finalRes.dt.toISOString(),
-    minutesUntil,
-    lagnaName: finalRes.chart.lagnaRashi.iast,
-    biasLabel: finalRes.analysis.biasLabel,
-    score: finalRes.analysis.score,
-    directAnswer: finalRes.analysis.directAnswer,
-  };
-}
-
 export function calculateKundali(
   location: LocationInfo,
   date: string,
@@ -425,12 +345,32 @@ function getAnchorForQuestion(
   return { anchorType, anchorRashiIndex: pos.rashiIndex };
 }
 
+function getPlanetVisionPositions(planetId: PlanetId): number[] {
+  if (planetId === 'Mars') return [4, 7, 8];
+  if (planetId === 'Jupiter') return [5, 7, 9];
+  if (planetId === 'Saturn') return [3, 7, 10];
+  return [7];
+}
+
+function isTargetLordInVisionFromAnchor(
+  kundali: KundaliChart,
+  anchorRashiIndex: number,
+  targetHouseNumber: number
+): boolean {
+  const targetRashiIndex = (anchorRashiIndex + targetHouseNumber - 1) % 12;
+  const targetLord = RASHIS[targetRashiIndex].lord;
+  const targetLordPos = kundali.planets.find((p) => p.id === targetLord)!;
+  const posFromAnchor = ((targetLordPos.rashiIndex - anchorRashiIndex + 12) % 12) + 1;
+  return getPlanetVisionPositions(targetLord).includes(posFromAnchor);
+}
+
 /**
  * Evaluates a Prashna prediction for Stock Market (5th from anchor) or Marriage (7th from anchor).
  * Question 1 anchors from Lagna, Question 2 from Chandra (Moon),
  * Question 3 from Surya (Sun), and Question 4 from Guru (Jupiter).
- * Positive ("YES — Prediction is Favourable") when the anchor Rashi's lord sits
- * in the target Rashi counted from the anchor.
+ * Counts target house from the anchor, takes that house's lord, and checks whether
+ * that lord sits in one of its own vision (drishti) positions counted from the anchor:
+ * - Mars: 4, 7, 8 | Jupiter: 5, 7, 9 | Saturn: 3, 7, 10 | Sun, Moon, Mercury, Venus: 7.
  */
 export function evaluatePrashnaPrediction(
   location: LocationInfo,
@@ -457,34 +397,51 @@ export function evaluatePrashnaPrediction(
   const lagnaLordRashi = RASHIS[lagnaLordPos.rashiIndex];
   const lagnaLordMeta = PLANET_META[kundali.lagnaLord];
 
-  const anchorAligned = anchorLordRashi.index === targetHouseRashi.index;
+  const isVisionMatched = isTargetLordInVisionFromAnchor(
+    kundali,
+    anchorRashiIndex,
+    targetHouseNumber
+  );
 
   if (category === 'Stock Market') {
-    const stockMarketAnalysis = evaluateStockMarketPrashna(
+    const rawAnalysis = evaluateStockMarketPrashna(
       kundali,
-      anchorAligned,
+      isVisionMatched,
       queryText
     );
-    const { isActionFavourable } = buildDirectStockAnswer(
-      stockMarketAnalysis.questionIntent,
-      stockMarketAnalysis.bias
-    );
-    const verdictTitle = stockMarketAnalysis.directAnswer;
-    const nextGoodStockTime = !isActionFavourable
-      ? findNextFavourableStockTime(
-          location,
-          date,
-          timeStr,
-          queryText,
-          questionNumber
-        )
-      : undefined;
+    const intent = rawAnalysis.questionIntent;
+    const directAnswer =
+      intent === 'CALL'
+        ? isVisionMatched
+          ? 'YES — You can Call'
+          : 'NO — Cannot Call'
+        : intent === 'BUY'
+          ? isVisionMatched
+            ? 'YES — You can Buy'
+            : 'NO — Cannot Buy'
+          : intent === 'PUT'
+            ? isVisionMatched
+              ? 'YES — You can Put'
+              : 'NO — Cannot Put'
+            : intent === 'SELL'
+              ? isVisionMatched
+                ? 'YES — You can Sell'
+                : 'NO — Cannot Sell'
+              : isVisionMatched
+                ? 'YES — Prediction is Favourable'
+                : 'NO — Prediction is Not Favourable';
 
-    const verdictSummary = `${stockMarketAnalysis.directAnswer} (${stockMarketAnalysis.biasLabel}, Score ${
+    const stockMarketAnalysis = {
+      ...rawAnalysis,
+      directAnswer,
+    };
+
+    const verdictTitle = directAnswer;
+    const verdictSummary = `${directAnswer} (Score ${
       stockMarketAnalysis.score >= 0 ? '+' : ''
     }${stockMarketAnalysis.score}/100, Strength: ${stockMarketAnalysis.strength}). ${stockMarketAnalysis.tajikaNote} ${stockMarketAnalysis.moonNote}`;
 
-    const ruleExplanation = `Stock Market Prediction #${questionNumber} (${kundali.lagnaRashi.iast} Lagna): ${stockMarketAnalysis.directAnswer} — ${stockMarketAnalysis.biasLabel}.`;
+    const ruleExplanation = `Stock Market Prediction #${questionNumber} (${kundali.lagnaRashi.iast} Lagna): ${directAnswer}.`;
 
     return {
       category,
@@ -500,17 +457,16 @@ export function evaluatePrashnaPrediction(
       lagnaLord: kundali.lagnaLord,
       lagnaLordName: `${lagnaLordMeta.sanskrit} (${lagnaLordMeta.name})`,
       lagnaLordRashi,
-      isFavourable: isActionFavourable,
+      isFavourable: isVisionMatched,
       verdictTitle,
       verdictSummary,
       ruleExplanation,
       stockMarketAnalysis,
-      nextGoodStockTime,
       kundali,
     };
   }
 
-  const isFavourable = anchorAligned;
+  const isFavourable = anchorLordRashi.index === targetHouseRashi.index;
 
   const verdictTitle = isFavourable
     ? 'YES — Prediction is Favourable'
