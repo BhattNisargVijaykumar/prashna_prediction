@@ -82,13 +82,13 @@ export const KundaliCharts: React.FC<KundaliChartsProps> = ({
   onChangeChartStyle,
 }) => {
   return (
-    <div className="rounded-2xl border border-amber-500/20 bg-slate-900/80 p-4 shadow-xl backdrop-blur-md">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className="rounded-2xl border border-amber-500/20 bg-slate-900/80 p-3 shadow-xl backdrop-blur-md">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="font-serif text-lg font-semibold tracking-wide text-amber-200">
+          <h3 className="font-serif text-base font-semibold tracking-wide text-amber-200">
             Prashna Rashi Kundali (D1)
           </h3>
-          <p className="text-xs text-slate-400">
+          <p className="text-[11px] text-slate-400">
             Lahiri Ayanamsha {kundali.ayanamshaDms} • {kundali.input.location.name}
           </p>
         </div>
@@ -128,7 +128,7 @@ export const KundaliCharts: React.FC<KundaliChartsProps> = ({
       </div>
 
       {/* Legend */}
-      <div className="mb-3 flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+      <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-sm border border-amber-400/70 bg-amber-500/30" />
           H1 Lagna ({kundali.lagnaRashi.iast})
@@ -139,7 +139,7 @@ export const KundaliCharts: React.FC<KundaliChartsProps> = ({
       </div>
 
       {chartStyle === 'north' ? (
-        <div className="mx-auto max-w-[380px]">
+        <div className="mx-auto max-w-[300px]">
           <svg
             viewBox="0 0 400 400"
             className="h-auto w-full select-none"
@@ -226,7 +226,7 @@ export const KundaliCharts: React.FC<KundaliChartsProps> = ({
           </svg>
         </div>
       ) : (
-        <div className="mx-auto max-w-[380px]">
+        <div className="mx-auto max-w-[300px]">
           <svg
             viewBox="0 0 400 400"
             className="h-auto w-full select-none"

@@ -121,7 +121,7 @@ export const LocationInput: React.FC<LocationInputProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="space-y-1.5">
+    <div ref={containerRef} className="space-y-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label
           htmlFor="prashna-location"
@@ -168,7 +168,7 @@ export const LocationInput: React.FC<LocationInputProps> = ({
               onChange(null);
             }
           }}
-          className={`w-full rounded-xl border bg-slate-950/90 py-2.5 pr-9 pl-9 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
+          className={`w-full rounded-xl border bg-slate-950/90 py-2 pr-9 pl-9 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
             error
               ? 'border-rose-500/70 focus:ring-rose-500/30'
               : 'border-slate-700/80 focus:border-amber-400/70 focus:ring-amber-400/20'

@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   RotateCcw,
   Send,
@@ -31,7 +33,6 @@ import type {
 import { KundaliCharts } from './components/KundaliCharts';
 import { LocationInput } from './components/LocationInput';
 import { PlanetaryTable } from './components/PlanetaryTable';
-import { StockMarketBreakdown } from './components/StockMarketBreakdown';
 import { BUILTIN_LOCATIONS } from './data/locations';
 import { resolveLocationText } from './services/geocoding';
 import {
@@ -108,8 +109,10 @@ export function App() {
     () => loadPrashnaDb().streak
   );
   const [isTimeLive, setIsTimeLive] = useState<boolean>(true);
+  const [isChatExpanded, setIsChatExpanded] = useState<boolean>(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const verdictBannerRef = useRef<HTMLDivElement>(null);
 
   const getLiveDateTime = (loc: LocationInfo | null) => {
     const tz =
@@ -348,6 +351,15 @@ export function App() {
       setMessages((prev) => [...prev, userMsg, botMsg]);
       setActiveMessageId(botId);
       setQueryInput('');
+
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        window.requestAnimationFrame(() => {
+          verdictBannerRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
+        });
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -357,16 +369,16 @@ export function App() {
     <div className="celestial-bg min-h-screen text-slate-100">
       {/* Top Bar */}
       <header className="sticky top-0 z-20 border-b border-amber-500/15 bg-slate-950/80 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-300 shadow-lg shadow-amber-500/10">
-              <Stars className="h-5 w-5" />
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-300 shadow-lg shadow-amber-500/10">
+              <Stars className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="font-serif text-xl font-bold tracking-wide text-amber-100 sm:text-2xl">
+              <h1 className="font-serif text-lg font-bold tracking-wide text-amber-100 sm:text-xl">
                 Prashna Kundali AI
               </h1>
-              <p className="text-xs text-slate-400">
+              <p className="text-[11px] text-slate-400">
                 Lagna-Based Sidereal Prediction Chatbot
               </p>
             </div>
@@ -388,19 +400,19 @@ export function App() {
       </header>
 
       {/* Main Responsive Layout */}
-      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:py-6">
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+      <main className="mx-auto max-w-7xl px-4 py-3 sm:px-6 lg:py-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
           {/* LEFT COLUMN: Mandatory Inputs + Chatbot Thread + Query Description Box */}
-          <section className="flex flex-col gap-4 lg:col-span-5">
+          <section className="flex flex-col gap-3 lg:col-span-5">
             {/* Mandatory Inputs Form Card */}
             <form
               onSubmit={handleSubmit}
               noValidate
-              className="rounded-2xl border border-amber-500/25 bg-slate-900/85 p-4 shadow-2xl backdrop-blur-md sm:p-5"
+              className="rounded-2xl border border-amber-500/25 bg-slate-900/85 p-3.5 shadow-2xl backdrop-blur-md sm:p-4"
             >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
                 <div>
-                  <h2 className="font-serif text-lg font-semibold text-amber-200">
+                  <h2 className="font-serif text-base font-semibold text-amber-200">
                     Prashna Details
                   </h2>
                 </div>
@@ -423,7 +435,7 @@ export function App() {
                 </div>
               </div>
 
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 {/* 1st Mandatory Input: Location */}
                 <div>
                   <LocationInput
@@ -442,7 +454,7 @@ export function App() {
                     error={errors.location}
                   />
                   {/* Quick Location Chips */}
-                  <div className="mt-2 flex flex-wrap gap-1.5">
+                  <div className="mt-1.5 flex flex-wrap gap-1">
                     {BUILTIN_LOCATIONS.slice(0, 4).map((preset) => (
                       <button
                         key={preset.name}
@@ -468,9 +480,9 @@ export function App() {
                 </div>
 
                 {/* 2nd & 3rd Mandatory Inputs: Date & Time */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
-                    <div className="mb-1.5 flex items-center justify-between">
+                    <div className="mb-1 flex items-center justify-between">
                       <label
                         htmlFor="prashna-date"
                         className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-200/90"
@@ -500,18 +512,13 @@ export function App() {
                         setDate(e.target.value);
                         setErrors((prev) => ({ ...prev, date: undefined }));
                       }}
-                      className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3 py-2 text-sm text-slate-100 focus:border-amber-400/70 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
+                      className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3 py-1.5 text-sm text-slate-100 focus:border-amber-400/70 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
                     />
-                    {date && (
-                      <p className="mt-1 font-mono text-[11px] text-slate-400">
-                        Selected: {formatDisplayDate(date)}
-                      </p>
-                    )}
                     {errors.date && <p className="mt-1 text-xs text-rose-400">{errors.date}</p>}
                   </div>
 
                   <div>
-                    <div className="mb-1.5 flex items-center justify-between gap-1">
+                    <div className="mb-1 flex items-center justify-between gap-1">
                       <label
                         htmlFor="prashna-time"
                         className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-200/90"
@@ -550,13 +557,8 @@ export function App() {
                         setTime(e.target.value);
                         setErrors((prev) => ({ ...prev, time: undefined }));
                       }}
-                      className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3 py-2 text-sm text-slate-100 focus:border-amber-400/70 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
+                      className="w-full rounded-xl border border-slate-700/80 bg-slate-950/90 px-3 py-1.5 text-sm text-slate-100 focus:border-amber-400/70 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
                     />
-                    {time && (
-                      <p className="mt-1 font-mono text-[11px] text-slate-400">
-                        Selected: {formatDisplayTime(time)}
-                      </p>
-                    )}
                     {errors.time && <p className="mt-1 text-xs text-rose-400">{errors.time}</p>}
                   </div>
                 </div>
@@ -565,7 +567,7 @@ export function App() {
                 <div>
                   <label
                     htmlFor="prashna-category"
-                    className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-200/90"
+                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-200/90"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-amber-400" />
                     4. Prediction Topic <span className="text-rose-400">*</span>
@@ -578,7 +580,7 @@ export function App() {
                       setCategory(val);
                       setErrors((prev) => ({ ...prev, category: undefined }));
                     }}
-                    className={`w-full rounded-xl border bg-slate-950/90 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 ${
+                    className={`w-full rounded-xl border bg-slate-950/90 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 ${
                       errors.category
                         ? 'border-rose-500/70 focus:ring-rose-500/30'
                         : 'border-slate-700/80 focus:border-amber-400/70 focus:ring-amber-400/20'
@@ -593,7 +595,7 @@ export function App() {
                 </div>
 
                 {/* Description / Query Input + "Answer This" Submit Button */}
-                <div className="space-y-2 rounded-xl border border-amber-500/25 bg-slate-950/65 p-3">
+                <div className="space-y-1.5 rounded-xl border border-amber-500/25 bg-slate-950/65 p-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <label
                       htmlFor="prashna-query"
@@ -619,7 +621,7 @@ export function App() {
                   </div>
                   <textarea
                     id="prashna-query"
-                    rows={3}
+                    rows={2}
                     value={queryInput}
                     onChange={(e) => {
                       setQueryInput(e.target.value);
@@ -715,17 +717,32 @@ export function App() {
 
             {/* Chatbot Conversation Thread */}
             {messages.length > 0 && (
-              <div className="rounded-2xl border border-amber-500/20 bg-slate-900/80 p-4 shadow-xl backdrop-blur-md">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="font-serif text-lg font-semibold text-amber-200">
+              <div className="rounded-2xl border border-amber-500/20 bg-slate-900/80 p-3 shadow-xl backdrop-blur-md">
+                <button
+                  type="button"
+                  onClick={() => setIsChatExpanded((prev) => !prev)}
+                  aria-expanded={isChatExpanded}
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <h2 className="font-serif text-base font-semibold text-amber-200">
                     Prashna Chat Responses
                   </h2>
-                  <span className="text-[11px] text-slate-400">
-                    {messages.filter((m) => m.role === 'assistant').length} predictions
-                  </span>
-                </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      {messages.filter((m) => m.role === 'assistant').length} predictions
+                    </span>
+                    <span className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-1 text-amber-300">
+                      {isChatExpanded ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </span>
+                  </div>
+                </button>
 
-                <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
+                {isChatExpanded && (
+                  <div className="mt-3 max-h-[420px] space-y-3 overflow-y-auto pr-1">
                   {messages.map((msg) => {
                     if (msg.role === 'user') {
                       return (
@@ -852,19 +869,21 @@ export function App() {
                       </div>
                     );
                   })}
-                  <div ref={chatEndRef} />
-                </div>
+                    <div ref={chatEndRef} />
+                  </div>
+                )}
               </div>
             )}
           </section>
 
-          {/* RIGHT COLUMN: Always-Visible Kundali Chart, House Check & Full Planetary Table */}
-          <section className="space-y-4 lg:col-span-7">
+          {/* RIGHT COLUMN: Always-Visible Kundali Chart & Collapsible Planetary Table */}
+          <section className="space-y-3 lg:col-span-7">
             {displayedPrediction ? (
               <>
                 {/* Top Summary Banner */}
                 <div
-                  className={`rounded-2xl border p-4 shadow-xl backdrop-blur-md ${
+                  ref={verdictBannerRef}
+                  className={`scroll-mt-16 rounded-2xl border p-3 shadow-xl backdrop-blur-md ${
                     activePrediction
                       ? displayedPrediction.isFavourable
                         ? 'border-emerald-500/45 bg-gradient-to-br from-emerald-950/50 to-slate-900/90'
@@ -872,17 +891,17 @@ export function App() {
                       : 'border-amber-500/25 bg-slate-900/80'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div>
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/90">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-300/90">
                         {activePrediction ? 'Active Prashna Verdict' : 'Live Kundali Preview'}
                       </span>
-                      <h2 className="mt-0.5 font-serif text-2xl font-bold text-white">
+                      <h2 className="mt-0.5 font-serif text-xl font-bold text-white">
                         {activePrediction
                           ? displayedPrediction.verdictTitle
                           : `${displayedPrediction.kundali.lagnaRashi.iast} Lagna (${displayedPrediction.kundali.lagnaRashi.english})`}
                       </h2>
-                      <p className="mt-1 text-xs text-slate-300">
+                      <p className="mt-0.5 text-[11px] text-slate-300">
                         {displayedPrediction.kundali.input.location.displayName} •{' '}
                         {formatDisplayDate(displayedPrediction.kundali.input.date)}{' '}
                         {formatDisplayTime(displayedPrediction.kundali.input.time)} (
@@ -909,11 +928,6 @@ export function App() {
                     </div>
                   </div>
                 </div>
-
-                {/* House & Lord Breakdown (only after clicking Answer This) */}
-                {activePrediction?.stockMarketAnalysis && (
-                  <StockMarketBreakdown analysis={activePrediction.stockMarketAnalysis} />
-                )}
 
                 {/* North / South Indian Kundali SVG Chart */}
                 <KundaliCharts
